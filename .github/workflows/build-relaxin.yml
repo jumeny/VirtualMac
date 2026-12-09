@@ -61,7 +61,7 @@ jobs:
                    if line.startswith("Version:") else line for line in lines]
           if not any(line.startswith("Version:") for line in lines):
               raise SystemExit("DEBIAN/control has no Version field")
-          path.write_text("\\n".join(lines) + "\\n")
+          path.write_text("\n".join(lines) + "\n")
           PY
           OUT="$RUNNER_TEMP/relaxin/VirtualMac_1.2.4_relaxin.deb"
           dpkg-deb --root-owner-group --build "$STAGE" "$OUT"
