@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - fix/roothide-1.2.4-installer-path
-    paths:
-      - .github/workflows/repair-roothide-124.yml
   workflow_dispatch:
 
 permissions:
@@ -31,15 +29,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/vm-repair/input"
           cd "$RUNNER_TEMP/vm-repair/input"
-          curl --fail --location --retry 3 --retry-all-errors \
-            --output original.deb \
+          curl --fail --location --retry 3 --retry-all-errors --output original.deb \
             "https://github.com/jumeny/VirtualMac/releases/download/roothide-1.2.4-run-80/VirtualMac_1.2.4_roothide.deb"
           expected="ec5a71877db97c5ae9fe1f51a5186637c886e725ff5f617a9f7fb6b05cf82f2c"
           actual="$(shasum -a 256 original.deb | awk '{print $1}')"
-          [[ "$actual" == "$expected" ]] || {
-            echo "::error::Input package checksum mismatch: $actual"
-            exit 1
-          }
+          [[ "$actual" == "$expected" ]] || { echo "::error::Input package checksum mismatch: $actual"; exit 1; }
           [[ "$(dpkg-deb -f original.deb Package)" == "com.mac.virtual" ]]
           echo "Verified release package SHA-256: $actual"
 
@@ -53,59 +47,33 @@ jobs:
           dpkg-deb --control "$work/input/original.deb" "$work/control"
           postinst="$work/control/postinst"
           test -s "$postinst"
-
           python3 - "$postinst" <<'PY'
-          import pathlib
-          import re
-          import sys
-
+          import pathlib, re, sys
           path = pathlib.Path(sys.argv[1])
           text = path.read_text()
           matches = list(re.finditer(r"(?m)^export PATH=(.*)$", text))
           if len(matches) != 1:
-              raise SystemExit(
-                  f"Expected exactly one PATH export in postinst; found {len(matches)}"
-              )
-
+              raise SystemExit(f"Expected exactly one PATH export; found {len(matches)}")
           old = matches[0].group(0)
-          value = matches[0].group(1)
-          required = [
-              "/basebin",
-              "/var/jb/basebin",
-              "/var/jb/usr/bin",
-              "/var/jb/usr/sbin",
-          ]
-          entries = value.split(":")
-          for item in reversed(required):
+          entries = matches[0].group(1).split(":")
+          for item in reversed(["/basebin", "/var/jb/basebin", "/var/jb/usr/bin", "/var/jb/usr/sbin"]):
               if item not in entries:
                   entries.insert(0, item)
           new = "export PATH=" + ":".join(entries)
           text = text.replace(old, new, 1)
-
           marker = "# VirtualMac RootHide repair: keep jailbreak utilities discoverable."
           if marker not in text:
-              text = text.replace(
-                  new,
-                  new + "\n" + marker + "\n"
+              text = text.replace(new, new + "\n" + marker + "\n"
                   + 'command -v jbroot >/dev/null 2>&1 || '
-                  + '{ echo "VirtualMac: jbroot is not available in PATH" >&2; exit 1; }',
-                  1,
-              )
+                  + '{ echo "VirtualMac: jbroot is not available in PATH" >&2; exit 1; }', 1)
           path.write_text(text)
           PY
-
           python3 - "$work/control/control" <<'PY'
-          import pathlib
-          import re
-          import sys
-          p = pathlib.Path(sys.argv[1])
-          s = p.read_text()
-          if not re.search(r"(?m)^Version:", s):
-              raise SystemExit("Package control file has no Version field")
-          s = re.sub(r"(?m)^Version:.*$", "Version: 1.2.4+roothidefix1", s, count=1)
-          p.write_text(s)
+          import pathlib, re, sys
+          p = pathlib.Path(sys.argv[1]); s = p.read_text()
+          if not re.search(r"(?m)^Version:", s): raise SystemExit("Missing package Version")
+          p.write_text(re.sub(r"(?m)^Version:.*$", "Version: 1.2.4+roothidefix1", s, count=1))
           PY
-
           sh -n "$postinst"
           grep -q 'VirtualMac RootHide repair' "$postinst"
           grep -q '/var/jb/basebin' "$postinst"
