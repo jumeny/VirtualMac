@@ -42,10 +42,12 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/vm-repair"
-          mkdir -p "$work/package"
+          mkdir -p "$work/package" "$work/control"
           dpkg-deb --extract "$work/input/original.deb" "$work/package"
           dpkg-deb --control "$work/input/original.deb" "$work/control"
-          postinst="$work/control/postinst"
+          mkdir -p "$work/package/DEBIAN"
+          cp -R "$work/control/." "$work/package/DEBIAN/"
+          postinst="$work/package/DEBIAN/postinst"
           test -s "$postinst"
           python3 - "$postinst" <<'PY'
           import pathlib, re, sys
@@ -68,7 +70,7 @@ jobs:
                   + '{ echo "VirtualMac: jbroot is not available in PATH" >&2; exit 1; }', 1)
           path.write_text(text)
           PY
-          python3 - "$work/control/control" <<'PY'
+          python3 - "$work/package/DEBIAN/control" <<'PY'
           import pathlib, re, sys
           p = pathlib.Path(sys.argv[1]); s = p.read_text()
           if not re.search(r"(?m)^Version:", s): raise SystemExit("Missing package Version")
@@ -105,6 +107,6 @@ jobs:
           name: VirtualMac-1.2.4-RootHide-Fixed
           path: |
             ${{ runner.temp }}/vm-repair/output/VirtualMac_1.2.4_roothide_fixed.deb
-            ${{ runner.temp }}/vm-repair/control/postinst
+            ${{ runner.temp }}/vm-repair/package/DEBIAN/postinst
           if-no-files-found: error
           retention-days: 30
