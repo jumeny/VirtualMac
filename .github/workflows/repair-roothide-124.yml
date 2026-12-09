@@ -1,0 +1,142 @@
+name: Repair VirtualMac 1.2.4 RootHide package
+
+on:
+  push:
+    branches:
+      - fix/roothide-1.2.4-installer-path
+    paths:
+      - .github/workflows/repair-roothide-124.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repair-roothide-124
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Install Debian package tools
+        run: |
+          brew update
+          brew install dpkg
+
+      - name: Download and verify the exact 1.2.4 RootHide release
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/vm-repair/input"
+          cd "$RUNNER_TEMP/vm-repair/input"
+          curl --fail --location --retry 3 --retry-all-errors \
+            --output original.deb \
+            "https://github.com/jumeny/VirtualMac/releases/download/roothide-1.2.4-run-80/VirtualMac_1.2.4_roothide.deb"
+          expected="ec5a71877db97c5ae9fe1f51a5186637c886e725ff5f617a9f7fb6b05cf82f2c"
+          actual="$(shasum -a 256 original.deb | awk '{print $1}')"
+          [[ "$actual" == "$expected" ]] || {
+            echo "::error::Input package checksum mismatch: $actual"
+            exit 1
+          }
+          [[ "$(dpkg-deb -f original.deb Package)" == "com.mac.virtual" ]]
+          echo "Verified release package SHA-256: $actual"
+
+      - name: Patch the RootHide installer search path
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/vm-repair"
+          mkdir -p "$work/package"
+          dpkg-deb --extract "$work/input/original.deb" "$work/package"
+          dpkg-deb --control "$work/input/original.deb" "$work/control"
+          postinst="$work/control/postinst"
+          test -s "$postinst"
+
+          python3 - "$postinst" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          text = path.read_text()
+          matches = list(re.finditer(r"(?m)^export PATH=(.*)$", text))
+          if len(matches) != 1:
+              raise SystemExit(
+                  f"Expected exactly one PATH export in postinst; found {len(matches)}"
+              )
+
+          old = matches[0].group(0)
+          value = matches[0].group(1)
+          required = [
+              "/basebin",
+              "/var/jb/basebin",
+              "/var/jb/usr/bin",
+              "/var/jb/usr/sbin",
+          ]
+          entries = value.split(":")
+          for item in reversed(required):
+              if item not in entries:
+                  entries.insert(0, item)
+          new = "export PATH=" + ":".join(entries)
+          text = text.replace(old, new, 1)
+
+          marker = "# VirtualMac RootHide repair: keep jailbreak utilities discoverable."
+          if marker not in text:
+              text = text.replace(
+                  new,
+                  new + "\n" + marker + "\n"
+                  + 'command -v jbroot >/dev/null 2>&1 || '
+                  + '{ echo "VirtualMac: jbroot is not available in PATH" >&2; exit 1; }',
+                  1,
+              )
+          path.write_text(text)
+          PY
+
+          python3 - "$work/control/control" <<'PY'
+          import pathlib
+          import re
+          import sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          if not re.search(r"(?m)^Version:", s):
+              raise SystemExit("Package control file has no Version field")
+          s = re.sub(r"(?m)^Version:.*$", "Version: 1.2.4+roothidefix1", s, count=1)
+          p.write_text(s)
+          PY
+
+          sh -n "$postinst"
+          grep -q 'VirtualMac RootHide repair' "$postinst"
+          grep -q '/var/jb/basebin' "$postinst"
+          grep -q 'command -v jbroot' "$postinst"
+          mkdir -p "$work/output"
+          dpkg-deb --build --root-owner-group "$work/package" "$work/output/VirtualMac_1.2.4_roothide_fixed.deb"
+
+      - name: Validate rebuilt package
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$RUNNER_TEMP/vm-repair/output/VirtualMac_1.2.4_roothide_fixed.deb"
+          test -s "$deb"
+          [[ "$(dpkg-deb -f "$deb" Package)" == "com.mac.virtual" ]]
+          [[ "$(dpkg-deb -f "$deb" Version)" == "1.2.4+roothidefix1" ]]
+          check="$RUNNER_TEMP/vm-repair/check"
+          mkdir -p "$check/control" "$check/data"
+          dpkg-deb --control "$deb" "$check/control"
+          dpkg-deb --extract "$deb" "$check/data"
+          sh -n "$check/control/postinst"
+          grep -q 'VirtualMac RootHide repair' "$check/control/postinst"
+          shasum -a 256 "$deb"
+          dpkg-deb --info "$deb"
+          echo "Package archive, metadata, installer syntax, and repair marker validated."
+
+      - name: Upload repaired package and build evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: VirtualMac-1.2.4-RootHide-Fixed
+          path: |
+            ${{ runner.temp }}/vm-repair/output/VirtualMac_1.2.4_roothide_fixed.deb
+            ${{ runner.temp }}/vm-repair/control/postinst
+          if-no-files-found: error
+          retention-days: 30
